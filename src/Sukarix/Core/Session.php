@@ -9,6 +9,7 @@ use DB\SQL\Session as SQLSession;
 use Session as F3Session;
 use Sukarix\Behaviours\HasF3;
 use Sukarix\Behaviours\LogWriter;
+use Sukarix\Configuration\Environment;
 use Sukarix\Models\User;
 
 class Session extends Tailored implements SessionInterface
@@ -57,8 +58,10 @@ class Session extends Tailored implements SessionInterface
 
     public function cleanupOldSessions(): void
     {
-        $this->logger->notice('Cleaning up old sessions');
-        $this->cleanup(\ini_get('session.gc_maxlifetime'));
+        $lifetime = $this->sessionLifetime();
+        $this->logger->notice('Cleaning up old sessions', ['max_lifetime' => $lifetime]);
+
+        $this->cleanup($lifetime);
     }
 
     public function exists($key): bool
@@ -83,15 +86,35 @@ class Session extends Tailored implements SessionInterface
     }
 
     /**
-     *    Garbage collector.
+     * Deletes the sessions not written for $max seconds.
+     *
+     * Fat-Free's own collectors are not enough: with a Redis cache it deletes every session,
+     * whatever its age, and a command line run has no store to ask.
      *
      * @param $max int
-     *
-     * @return true
      */
     public function cleanup($max): bool
     {
-        return $this->internalSession->cleanup($max);
+        $table  = $this->f3->get('session.table') ?? 'sessions';
+        $cutoff = time() - (int) $max;
+
+        if ('CACHE' !== $table) {
+            if (!\Registry::exists('db')) {
+                return (bool) $this->internalSession->cleanup($max);
+            }
+            $db      = \Registry::get('db');
+            $removed = $db->exec('delete from ' . $db->quotekey($table) . ' where stamp < ?', [$cutoff]);
+        } elseif (preg_match('/^redis=([^;,]+)/', (string) $this->f3->get('CACHE'), $matches)) {
+            $removed = $this->purgeRedisSessions($matches[1], $cutoff);
+        } elseif (preg_match('/^folder=(.+)/', (string) $this->f3->get('CACHE'), $matches)) {
+            $removed = $this->purgeFolderSessions($matches[1], $cutoff);
+        } else {
+            return (bool) $this->internalSession->cleanup($max);
+        }
+
+        $this->logger->notice('Session cleanup completed', ['removed' => $removed]);
+
+        return true;
     }
 
     public function isLoggedIn(): bool
@@ -231,8 +254,25 @@ class Session extends Tailored implements SessionInterface
         return (bool) $this->get(self::CSRF_FIELD) && time() <= (int) $this->get('csrf_expiry');
     }
 
+    /**
+     * A command line run has no cookie to come back with. The test suite runs from the command
+     * line too, but stands for web requests.
+     */
+    protected function isCommandLineRun(): bool
+    {
+        return \PHP_SAPI === 'cli' && !Environment::isTest();
+    }
+
     protected function initializeSession(?SQL $db, $table, $force, $key)
     {
+        if ($this->isCommandLineRun()) {
+            // A cache without a DSN accepts every write and stores nothing: saving the session of
+            // each scheduled run left one more key in the store, with no expiry
+            $this->internalSession = new F3Session(null, $key, new \Cache(false));
+
+            return;
+        }
+
         $sessionCallback = function($session) {
             if (($ip = $session->ip()) !== $this->f3->get('IP')) {
                 $this->logger->warning('User changed IP: ' . $ip);
@@ -262,5 +302,99 @@ class Session extends Tailored implements SessionInterface
         if (!$this->get(self::CSRF_FIELD)) {
             $this->generateToken();
         }
+    }
+
+    private function sessionLifetime(): int
+    {
+        foreach ([$this->f3->get('session.lifetime'), \ini_get('session.gc_maxlifetime')] as $seconds) {
+            if (is_numeric($seconds) && (int) $seconds > 0) {
+                return (int) $seconds;
+            }
+        }
+
+        return 3600;
+    }
+
+    /**
+     * The cache takes its prefix when it is loaded, which can be before the configured SEED is
+     * applied: the keys are then not under SEED, so the cache is asked.
+     */
+    private function cachePrefix(): string
+    {
+        return (string) (new \ReflectionProperty(\Cache::class, 'prefix'))->getValue(\Cache::instance()) . '.';
+    }
+
+    private function purgeRedisSessions(string $server, int $cutoff): int
+    {
+        [$host, $port, $database, $password] = explode(':', $server) + [1 => 6379, 2 => 0, 3 => ''];
+
+        try {
+            $redis = new \Redis();
+            if (!$redis->connect($host, (int) $port, 2)) {
+                $this->logger->warning('Session cleanup could not connect to Redis');
+
+                return 0;
+            }
+            if ('' !== $password) {
+                $redis->auth($password);
+            }
+            $redis->select((int) $database);
+        } catch (\Throwable $exception) {
+            $this->logger->warning('Session cleanup Redis error', ['error' => $exception->getMessage()]);
+
+            return 0;
+        }
+
+        // SCAN may return an empty batch before the end of the iteration
+        $redis->setOption(\Redis::OPT_SCAN, \Redis::SCAN_RETRY);
+        $pattern = $this->cachePrefix() . '*.@';
+        $removed = 0;
+        $cursor  = null;
+
+        try {
+            while (false !== ($keys = $redis->scan($cursor, $pattern, 1000))) {
+                // MGET refuses an empty list
+                if (!$keys) {
+                    continue;
+                }
+                $expired = [];
+                foreach (array_combine($keys, $redis->mGet($keys)) as $key => $raw) {
+                    if (\is_string($raw) && $this->isExpiredSession($raw, $cutoff)) {
+                        $expired[] = $key;
+                    }
+                }
+                if ($expired) {
+                    $removed += (int) $redis->del($expired);
+                }
+            }
+        } finally {
+            $redis->close();
+        }
+
+        return $removed;
+    }
+
+    private function purgeFolderSessions(string $folder, int $cutoff): int
+    {
+        $removed = 0;
+        foreach (glob(mb_rtrim($folder, '/') . '/' . $this->cachePrefix() . '*.@') ?: [] as $file) {
+            $raw = @file_get_contents($file);
+            if (\is_string($raw) && $this->isExpiredSession($raw, $cutoff) && @unlink($file)) {
+                ++$removed;
+            }
+        }
+
+        return $removed;
+    }
+
+    /**
+     * Fat-Free caches [session, time of the last write, ttl], the session carrying its own stamp.
+     */
+    private function isExpiredSession(string $raw, int $cutoff): bool
+    {
+        $payload = $this->f3->unserialize($raw);
+        $stamp   = $payload[0]['stamp'] ?? null;
+
+        return is_numeric($stamp) && (int) $stamp < $cutoff;
     }
 }

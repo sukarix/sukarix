@@ -7,6 +7,7 @@ namespace Suite;
 use Core\InjectorTest;
 use Core\ResponseTest;
 use Core\SessionBootstrapTest;
+use Core\SessionCleanupTest;
 use Core\SessionContractTest;
 use Core\SessionCsrfTest;
 use Core\CapabilityTokenTest;
@@ -35,6 +36,7 @@ final class CoreTest extends TestGroup
         ResponseTest::class,
         SessionCsrfTest::class,
         SessionContractTest::class,
+        SessionCleanupTest::class,
         SessionBootstrapTest::class,
         CapabilityTokenTest::class,
         CorsTest::class,
