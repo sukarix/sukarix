@@ -223,6 +223,22 @@ class Session extends Tailored implements SessionInterface
         return $token;
     }
 
+    /** Extend an active form token without changing the value in open tabs. */
+    public function keepTokenAlive(): void
+    {
+        if (!$this->csrfEnabled || $this->isCommandLineRun()) {
+            return;
+        }
+
+        if (!$this->isTokenLive()) {
+            $this->generateToken();
+
+            return;
+        }
+
+        $this->set('csrf_expiry', time() + $this->csrfExpiry);
+    }
+
     public function sid(): ?string
     {
         return $this->internalSession->sid();

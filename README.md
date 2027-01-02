@@ -44,3 +44,8 @@ session.cleanup_prefixes = web1,web2
 
 Use letters, digits, underscores and hyphens. Wildcards are ignored.
 Only list prefixes with the same session lifetime and serializer.
+
+For long-lived forms, applications using the built-in session may call
+`keepTokenAlive()` on an authenticated page load or after a validated
+request. This is opt-in. A live token keeps its value, and a new request
+with an expired token must deliver the replacement to the client.

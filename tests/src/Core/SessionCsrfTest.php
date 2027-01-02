@@ -18,6 +18,27 @@ final class SessionCsrfTest extends Scenario
 {
     protected $group = 'Core Session CSRF';
 
+    public function testExplicitRenewalPreservesLiveFormsAndReplacesExpiredTokens($f3): array
+    {
+        $test = $this->newTest();
+        $session = $this->newSession($f3);
+        $token = $session->generateToken();
+        $expiry = time() + 60;
+        $f3->set('SESSION.csrf_expiry', $expiry);
+        $session->keepTokenAlive();
+        $test->expect($expiry < $session->get('csrf_expiry'), 'active requests can extend the token lifetime');
+        $test->expect($token === $session->get(Session::CSRF_FIELD), 'open forms retain their token');
+
+        $f3->set('SESSION.csrf_expiry', time() - 1);
+        $next = new Session();
+        $next->keepTokenAlive();
+        $test->expect($token !== $next->get(Session::CSRF_FIELD), 'a new request replaces an expired token');
+        $f3->set('REQUEST.' . Session::CSRF_FIELD, $token);
+        $test->expect(!$next->validateToken(), 'the previous token stays invalid');
+
+        return $test->results();
+    }
+
     public function testTokenIsReusedWhileLive($f3)
     {
         $session = $this->newSession($f3);
