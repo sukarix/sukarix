@@ -284,7 +284,7 @@ class Session extends Tailored implements SessionInterface
         };
 
         if ('CACHE' === $table) {
-            $this->internalSession = new F3Session($sessionCallback, $key);
+            $this->internalSession = new CacheSession($this->sessionLifetime(), $sessionCallback, $key);
         } else {
             if (null === $db) {
                 // Otherwise this null surfaces as a TypeError deep inside Fat-Free.

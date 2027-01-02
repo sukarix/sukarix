@@ -16,6 +16,35 @@ final class SessionCleanupTest extends Scenario
 {
     protected $group = 'Core Session cleanup';
 
+    public function testCacheSessionsAcquireAndRefreshTheirLifetime($f3): array
+    {
+        $test = $this->newTest();
+        $previous = $f3->get('session.lifetime');
+        $cache = \Cache::instance();
+        $id = bin2hex(random_bytes(10));
+        $key = $id . '.@';
+        try {
+            $f3->set('session.lifetime', 7200);
+            $session = new Session(null, 'CACHE');
+            $store = (new \ReflectionProperty(Session::class, 'internalSession'))->getValue($session);
+            $cache->set($key, ['data' => 'legacy']);
+            $test->expect($store->write($id, 'first'), 'a legacy entry can be updated');
+            $first = $cache->exists($key);
+            $test->expect(7200 === $first[1], 'a browser session acquires the server lifetime');
+            $store->write($id, 'second');
+            $next = $cache->exists($key);
+            $test->expect($next[0] > $first[0] && 7200 === $next[1], 'a write restarts the expiry interval');
+            $store->gc(1);
+            $test->expect('second' === $store->read($id), 'random PHP collection leaves live data intact');
+        } finally {
+            $cache->clear($key);
+            $f3->set('session.lifetime', $previous);
+        }
+
+        return $test->results();
+    }
+
+
     public function testOnlyExpiredSessionsAreDeletedFromTheCache($f3)
     {
         $test     = $this->newTest();
