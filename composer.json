@@ -25,12 +25,6 @@
             "email": "ghazi.triki@riadvice.com"
         }
     ],
-    "repositories": [
-        {
-            "type": "path",
-            "url": "../statera"
-        }
-    ],
     "autoload": {
         "psr-4": {
             "Sukarix\\": "src/Sukarix/"

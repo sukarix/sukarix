@@ -1,0 +1,33 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ['8.4', '8.5']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: mbstring, intl, pdo_sqlite, sockets, redis, dom
+          coverage: xdebug
+          tools: composer:v2
+      - run: composer validate --no-check-publish
+      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: composer audit
+      - name: Run Statera and check static types
+        shell: bash
+        run: |
+          composer check | tee "$RUNNER_TEMP/check.log"
+          grep -Eq 'Exam Unit Testing ([1-9][0-9]*)/\1$' "$RUNNER_TEMP/check.log"
