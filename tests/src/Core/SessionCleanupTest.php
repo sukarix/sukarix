@@ -32,6 +32,33 @@ final class SessionCleanupTest extends Scenario
         return $test->results();
     }
 
+    public function testExpiredLegacySessionsCannotBeRevivedBeforeCleanup($f3): array
+    {
+        $test  = $this->newTest();
+        $cache = \Cache::instance();
+        $id    = bin2hex(random_bytes(10));
+        $key   = $id . '.@';
+        $store = new \Sukarix\Core\CacheSession(3600);
+
+        try {
+            $store->write($id, 'private');
+            $record = $cache->get($key);
+            $cache->clear($key);
+            $cache->set($key, $record);
+            $test->expect('private' === $store->read($id), 'a recent legacy session is readable');
+            $record['stamp'] = time() - 7200;
+            $cache->set($key, $record);
+            $test->expect('' === $store->read($id), 'an expired record with no TTL is rejected before cleanup');
+            $test->expect(!$store->exists('data'), 'stale session metadata is discarded');
+            $store->write($id, 'fresh');
+            $test->expect('fresh' === $store->read($id), 'the next write starts a fresh session');
+        } finally {
+            $cache->clear($key);
+        }
+
+        return $test->results();
+    }
+
     public function testCacheSessionsAcquireAndRefreshTheirLifetime($f3): array
     {
         $test = $this->newTest();
@@ -59,7 +86,6 @@ final class SessionCleanupTest extends Scenario
 
         return $test->results();
     }
-
 
     public function testOnlyExpiredSessionsAreDeletedFromTheCache($f3)
     {

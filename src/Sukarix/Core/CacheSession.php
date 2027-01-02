@@ -12,6 +12,20 @@ final class CacheSession extends \Session
         parent::__construct($onSuspect, $key);
     }
 
+    public function read(string $id): string|false
+    {
+        $data = parent::read($id);
+        // An old entry can have no TTL, or a longer TTL than the current policy.
+        // Check the record F3 already loaded before returning any session data.
+        if ('' !== $data && (int) ($this->_data['stamp'] ?? 0) <= time() - $this->lifetime) {
+            $this->_data = [];
+
+            return '';
+        }
+
+        return $data;
+    }
+
     public function write(string $id, string $data): bool
     {
         $key = $id . '.@';
