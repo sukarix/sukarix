@@ -21,3 +21,26 @@ and lightweight Fat-Free Framework.
 The Sukarix framework is open-sourced software licensed under the [MIT license](LICENSE.md).
 
 [1]: https://sukarix.com
+
+### Session storage and scheduled cleanup
+
+With `session.table = CACHE`, each write refreshes the server-side expiry.
+Set `session.lifetime` in seconds. It defaults to PHP's positive
+`session.gc_maxlifetime`, then 3600. Browser cookie lifetime is independent.
+Older entries acquire the configured lifetime on their next write.
+
+Schedule `Sukarix\Actions\Core\SessionsClean->execute` on a CLI route to
+remove expired SQL rows, folder entries and legacy Redis entries. Redis
+cleanup requires SCAN, MGET and permission to run a conditional deletion
+script via EVAL. Redis TTLs continue working independently of that job.
+
+The job uses the active cache prefix. If the CLI host and public hosts have
+different cache seeds, list the additional **actual cache prefixes** owned by
+the application in the F3 configuration, for example:
+
+```ini
+session.cleanup_prefixes = web1,web2
+```
+
+Use letters, digits, underscores and hyphens. Wildcards are ignored.
+Only list prefixes with the same session lifetime and serializer.

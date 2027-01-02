@@ -16,6 +16,22 @@ final class SessionCleanupTest extends Scenario
 {
     protected $group = 'Core Session cleanup';
 
+    public function testCleanupUsesTheExplicitSqlStore($f3): array
+    {
+        $test = $this->newTest();
+        $db = new \DB\SQL('sqlite::memory:');
+        $session = new Session($db, 'custom_sessions', true);
+        $db->exec('INSERT INTO custom_sessions (session_id, stamp) VALUES (?, ?), (?, ?)', [
+            'old', time() - 7200, 'live', time(),
+        ]);
+
+        $test->expect(!$session->cleanup(0), 'an invalid lifetime cannot purge the store');
+        $test->expect($session->cleanup(3600), 'SQL cleanup uses the handler supplied to the constructor');
+        $test->expect(['live'] === array_column($db->exec('SELECT session_id FROM custom_sessions'), 'session_id'), 'only the expired row is removed');
+
+        return $test->results();
+    }
+
     public function testCacheSessionsAcquireAndRefreshTheirLifetime($f3): array
     {
         $test = $this->newTest();
@@ -67,6 +83,15 @@ final class SessionCleanupTest extends Scenario
         $f3->set('session.table', 'CACHE');
         // Changed after the cache was loaded, as an application configuration can do
         $f3->set('SEED', 'configured_later');
+        $previous['session.cleanup_prefixes'] = $f3->get('session.cleanup_prefixes');
+        $web = 'web-' . bin2hex(random_bytes(6));
+        $f3->set('session.cleanup_prefixes', [$web, '*']);
+        $legacy = $folder . $web . '.legacy.@';
+        $unrelated = $folder . 'other-' . $web . '.legacy.@';
+        $broken = $folder . $web . '.broken.@';
+        copy($expired, $legacy);
+        copy($expired, $unrelated);
+        file_put_contents($broken, 'incomplete');
         (new Session())->cleanupOldSessions();
         foreach ($previous as $key => $value) {
             $f3->set($key, $value);
@@ -76,6 +101,11 @@ final class SessionCleanupTest extends Scenario
         $test->expect(!file_exists($expired), 'an expired session is deleted, under the prefix the cache really uses');
         $test->expect(file_exists($live), 'a recent session is kept');
         $test->expect(file_exists($other), 'other entries are kept');
+        $test->expect(!file_exists($legacy), 'a configured web prefix is collected from CLI');
+        $test->expect(file_exists($unrelated), 'wildcards cannot include other tenants');
+        $test->expect(file_exists($broken), 'malformed entries are skipped');
+        unlink($unrelated);
+        unlink($broken);
         unlink($live);
         unlink($other);
 
